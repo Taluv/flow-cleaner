@@ -2,13 +2,27 @@
 
 Ứng dụng web **100% client-side (offline trên trình duyệt)** giúp xóa watermark ngôi sao 4 cánh (Google Flow / Gemini) và xóa sạch toàn bộ metadata (EXIF, XMP, C2PA, IPTC, PNG text chunks...) mà **không gửi ảnh lên bất kỳ server nào**.
 
+![Giao diện chính FlowClean — So sánh Trước / Sau](./docs/images/studio-split.png)
+
+## So sánh Trước / Sau (Phóng to 3× vùng góc logo)
+
+Ảnh mẫu dưới đây minh họa quá trình tự động nhận diện tâm, bán kính, độ mở cánh sao và khôi phục nền bằng **Reverse Alpha Blending + Làm mịn viền giữ nét**, đồng thời dọn sạch 4 lớp metadata ẩn (`EXIF`, `XMP / AI Provenance`, `C2PA`, `Comment`):
+
+![So sánh Trước / Sau khi xóa logo Flow](./docs/images/before-after-grid.png)
+
+## Kính lúp 4× & Kiểm tra Metadata
+
+Chế độ **Soi góc logo 4×** chia đôi trực tiếp ngay tại tâm watermark để đối chiếu từng pixel Trước / Sau, hỗ trợ kéo khung tâm nếu cần tinh chỉnh thủ công và đối chiếu bảng metadata Trước / Sau khi xuất file:
+
+![Kính lúp 4× và Bảng kiểm tra Metadata](./docs/images/studio-loupe-metadata.png)
+
 ## Tính năng chính
 
 - **Tự động nhận diện watermark**: Dò chính xác tâm, bán kính, độ cong cánh sao và độ mờ (alpha) trên nhiều độ phân giải (1K, 2K, 4K).
 - **Xóa logo giữ nguyên chi tiết nền**: Dùng Reverse Alpha Blending kết hợp làm mịn viền giữ nét (edge-preserving perimeter healing).
 - **Xem trước trực quan**:
-  - Thanh trượt **Split (Gốc / Đã xóa)**
-  - **Kính lúp 4×** vùng góc logo, hỗ trợ kéo trực tiếp tâm nếu cần tinh chỉnh thủ công
+  - Thanh trượt **So sánh Trước / Sau (Split)**
+  - **Soi góc logo 4×** hỗ trợ kéo trực tiếp khung tâm để tinh chỉnh tọa độ
 - **Kiểm tra & Xóa sạch Metadata**: Quét và so sánh metadata Trước / Sau (EXIF, XMP/AI provenance, C2PA/JUMBF, IPTC, PNG `tEXt`/`iTXt`/`eXIf`, WebP chunks...) bằng cách re-encode ảnh sạch trên trình duyệt.
 - **Xử lý hàng loạt**: Kéo thả nhiều ảnh hoặc cả thư mục, xuất từng ảnh, tải về file **ZIP**, hoặc lưu trực tiếp vào thư mục (trên Chrome/Edge).
 
