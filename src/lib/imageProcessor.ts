@@ -327,3 +327,45 @@ export async function saveAllToDirectory(
 
   return savedCount;
 }
+
+export function supportsNativeFileShare(): boolean {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function' ||
+    typeof navigator.canShare !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const probe = new File([new Uint8Array([0])], 'probe.jpg', {
+      type: 'image/jpeg',
+    });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareImageBlob(
+  blob: Blob,
+  filename: string,
+  mime: string,
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  const file = new File([blob], filename, { type: mime });
+  if (
+    typeof navigator.canShare === 'function' &&
+    !navigator.canShare({ files: [file] })
+  ) {
+    return 'unsupported';
+  }
+  try {
+    await navigator.share({ files: [file], title: filename });
+    return 'shared';
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return 'cancelled';
+    return 'unsupported';
+  }
+}

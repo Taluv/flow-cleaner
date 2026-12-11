@@ -171,38 +171,40 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   return (
     <section className="flex-1 min-w-0 flex flex-col bg-zinc-950/30">
       {/* Top Toolbar */}
-      <div className="px-4 py-2.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 bg-zinc-950/50">
+      <div className="px-3 sm:px-4 py-2.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 bg-zinc-950/50">
         <div className="inline-flex rounded-lg bg-zinc-900 p-0.5 border border-zinc-800">
           <button
             type="button"
             onClick={() => onModeChange('split')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               mode === 'split'
                 ? 'bg-zinc-800 text-emerald-300 shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <SplitSquareHorizontal className="w-3.5 h-3.5" />
-            <span>So sánh Trước/Sau</span>
+            <span className="sm:hidden">So sánh</span>
+            <span className="hidden sm:inline">So sánh Trước/Sau</span>
           </button>
 
           <button
             type="button"
             onClick={() => onModeChange('loupe')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               mode === 'loupe'
                 ? 'bg-zinc-800 text-emerald-300 shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <ZoomIn className="w-3.5 h-3.5" />
-            <span>Soi góc logo 4×</span>
+            <span className="sm:hidden">Soi 4×</span>
+            <span className="hidden sm:inline">Soi góc logo 4×</span>
           </button>
 
           <button
             type="button"
             onClick={() => onModeChange('clean')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
               mode === 'clean'
                 ? 'bg-zinc-800 text-emerald-300 shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -214,7 +216,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         </div>
 
         {mode === 'loupe' && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setLoupeSplit((v) => !v)}
@@ -230,9 +232,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             {!loupeSplit && (
               <button
                 type="button"
-                onMouseDown={() => setLoupeShowOriginal(true)}
-                onMouseUp={() => setLoupeShowOriginal(false)}
-                onMouseLeave={() => setLoupeShowOriginal(false)}
                 onClick={() => setLoupeShowOriginal((v) => !v)}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 border border-zinc-700 text-zinc-200 hover:bg-zinc-800 cursor-pointer"
               >
@@ -258,14 +257,15 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       </div>
 
       {/* Main Stage */}
-      <div className="flex-1 min-h-0 p-4 flex items-center justify-center bg-checker overflow-hidden relative">
+      <div className="flex-1 min-h-[320px] max-h-[62dvh] lg:min-h-0 lg:max-h-none p-3 sm:p-4 flex items-center justify-center bg-checker overflow-hidden relative">
         {mode === 'split' && (
           <div
             ref={stageRef}
             onPointerDown={(e) => handleStagePointerDown(e, 'split')}
             onPointerMove={handleStagePointerMove}
             onPointerUp={handleStagePointerUp}
-            className="relative max-w-full max-h-full select-none cursor-ew-resize rounded-xl overflow-hidden shadow-2xl border border-zinc-800"
+            onPointerCancel={handleStagePointerUp}
+            className="relative max-w-full max-h-[56dvh] lg:max-h-full select-none touch-none cursor-ew-resize rounded-xl overflow-hidden shadow-2xl border border-zinc-800"
             style={{ aspectRatio: `${width} / ${height}` }}
           >
             {/* Base layer: Cleaned */}
@@ -328,10 +328,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               ref={stageRef}
               onPointerMove={handleStagePointerMove}
               onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerUp}
               onPointerDown={(e) => {
                 if (loupeSplit) handleStagePointerDown(e, 'split');
               }}
-              className={`relative w-[320px] h-[320px] sm:w-[420px] sm:h-[420px] rounded-2xl overflow-hidden border border-zinc-700 shadow-2xl select-none ${
+              className={`relative w-[min(86vw,340px)] h-[min(86vw,340px)] sm:w-[420px] sm:h-[420px] rounded-2xl overflow-hidden border border-zinc-700 shadow-2xl select-none touch-none ${
                 loupeSplit ? 'cursor-ew-resize' : ''
               }`}
             >
@@ -364,8 +365,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               {showReticle && (
                 <div
                   onPointerDown={(e) => handleStagePointerDown(e, 'reticle')}
+                  onPointerCancel={handleStagePointerUp}
                   title="Kéo để chỉnh lại tâm logo (X, Y)"
-                  className="absolute -translate-x-1/2 -translate-y-1/2 border border-dashed border-cyan-400/80 rounded-lg cursor-move flex items-center justify-center hover:border-cyan-300 hover:bg-cyan-400/5 transition-colors"
+                  className="absolute -translate-x-1/2 -translate-y-1/2 border border-dashed border-cyan-400/80 rounded-lg cursor-move touch-none flex items-center justify-center hover:border-cyan-300 hover:bg-cyan-400/5 transition-colors"
                   style={{
                     left: `${reticleLeftPct}%`,
                     top: `${reticleTopPct}%`,

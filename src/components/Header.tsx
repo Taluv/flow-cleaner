@@ -28,13 +28,13 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDonate,
 }) => {
   return (
-    <header className="h-14 shrink-0 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur px-4 flex items-center justify-between gap-3">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="h-14 sticky top-0 z-30 shrink-0 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
           <Sparkles className="w-4 h-4 text-emerald-400" />
         </div>
         <div className="flex items-baseline gap-2.5 min-w-0">
-          <h1 className="text-base font-bold tracking-tight text-zinc-100">
+          <h1 className="text-sm sm:text-base font-bold tracking-tight text-zinc-100 truncate">
             FlowClean
           </h1>
           <span className="hidden sm:inline-block text-xs text-zinc-400 truncate">
@@ -47,14 +47,15 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button
           type="button"
           onClick={onAddFilesClick}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 transition-colors cursor-pointer"
+          aria-label="Thêm ảnh"
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>Thêm ảnh</span>
+          <span className="hidden sm:inline">Thêm ảnh</span>
         </button>
 
         {imageCount > 0 && (
@@ -76,10 +77,13 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               disabled={isExporting}
               onClick={onDownloadZip}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 disabled:opacity-50 transition-colors cursor-pointer shadow-sm shadow-emerald-500/20"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 disabled:opacity-50 transition-colors cursor-pointer shadow-sm shadow-emerald-500/20"
             >
               <Archive className="w-3.5 h-3.5" />
-              <span>
+              <span className="sm:hidden">
+                {isExporting ? '...' : `ZIP${imageCount > 1 ? ` (${imageCount})` : ''}`}
+              </span>
+              <span className="hidden sm:inline">
                 {isExporting
                   ? 'Đang đóng gói...'
                   : `Tải tất cả (.ZIP)${imageCount > 1 ? ` (${imageCount})` : ''}`}

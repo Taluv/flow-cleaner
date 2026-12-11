@@ -26,14 +26,22 @@ Chế độ **Soi góc logo 4×** chia đôi trực tiếp ngay tại tâm water
 - **Kiểm tra & Xóa sạch Metadata**: Quét và so sánh metadata Trước / Sau (EXIF, XMP/AI provenance, C2PA/JUMBF, IPTC, PNG `tEXt`/`iTXt`/`eXIf`, WebP chunks...) bằng cách re-encode ảnh sạch trên trình duyệt.
 - **Xử lý hàng loạt**: Kéo thả nhiều ảnh hoặc cả thư mục, xuất từng ảnh, tải về file **ZIP**, hoặc lưu trực tiếp vào thư mục (trên Chrome/Edge).
 
-## Cách 1 — Chạy ngay bằng 1 file duy nhất (Không cần cài Node.js)
+## Cách 1 — Dùng trực tiếp trên Web & Điện thoại (iPhone / Android)
 
-Phù hợp nhất để gửi cho người khác hoặc mở nhanh trên bất kỳ máy nào:
+Mở trực tiếp trên trình duyệt (Chrome, Safari...) thông qua **GitHub Pages**, không cần cài đặt:
+
+- Link web: **https://taluv.github.io/flow-cleaner/**
+- Xử lý **100% trực tiếp trên máy / điện thoại**, không gửi ảnh lên server.
+- Trên **iPhone (Safari)** hoặc **Android (Chrome)**: hỗ trợ bấm **Thêm vào màn hình chính (Add to Home Screen)** để dùng như ứng dụng, kéo thanh so sánh / tâm logo bằng cảm ứng và dùng nút **Lưu vào Ảnh / Chia sẻ** để lưu thẳng vào thư viện ảnh.
+
+## Cách 2 — Chạy ngay bằng 1 file duy nhất (Offline trên máy tính)
+
+Phù hợp nhất để gửi file trực tiếp hoặc mở khi không có mạng trên máy tính:
 
 1. Tải file [`FlowClean.html`](./FlowClean.html) (bấm vào tên file trên GitHub rồi chọn **Download raw file** `↓`, hoặc tải cả ZIP rồi giải nén).
 2. **Bấm đúp chuột** vào `FlowClean.html` để mở trực tiếp bằng Chrome / Edge / Firefox — chạy 100% offline, không cần cài Node.js hay chạy `start.bat`.
 
-## Cách 2 — Chạy trên máy bằng Node.js (Local)
+## Cách 3 — Chạy trên máy bằng Node.js (Local)
 
 ```bash
 npm install

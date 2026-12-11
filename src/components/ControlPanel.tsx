@@ -7,6 +7,7 @@ import {
   Download,
   Info,
   RotateCcw,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -28,6 +29,7 @@ interface ControlPanelProps {
   item: ImageItemState;
   exportOptions: ExportOptions;
   itemCount: number;
+  canShareFile?: boolean;
   onToggleRemoveLogo: (enabled: boolean) => void;
   onChangePreset: (preset: WatermarkPresetId) => void;
   onChangeParams: (patch: Partial<WatermarkParams>) => void;
@@ -36,12 +38,14 @@ interface ControlPanelProps {
   onToggleStripMetadata: (enabled: boolean) => void;
   onChangeExportOptions: (patch: Partial<ExportOptions>) => void;
   onDownloadCurrent: () => void;
+  onShareCurrent?: () => void;
 }
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
   item,
   exportOptions,
   itemCount,
+  canShareFile = false,
   onToggleRemoveLogo,
   onChangePreset,
   onChangeParams,
@@ -50,6 +54,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onToggleStripMetadata,
   onChangeExportOptions,
   onDownloadCurrent,
+  onShareCurrent,
 }) => {
   const [metaExpanded, setMetaExpanded] = useState(true);
   const [appliedFlash, setAppliedFlash] = useState(false);
@@ -65,7 +70,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   };
 
   return (
-    <aside className="w-full lg:w-88 shrink-0 border-t lg:border-t-0 lg:border-l border-zinc-800/80 bg-zinc-950/60 overflow-y-auto p-3.5 space-y-3.5">
+    <aside className="w-full lg:w-88 shrink-0 border-t lg:border-t-0 lg:border-l border-zinc-800/80 bg-zinc-950/60 overflow-y-visible lg:overflow-y-auto p-3.5 space-y-3.5">
       {/* Card 1: Watermark Removal */}
       <div className="rounded-xl border border-zinc-800/90 bg-zinc-900/40 p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -457,14 +462,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={onDownloadCurrent}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors cursor-pointer shadow-md shadow-emerald-500/20"
-        >
-          <Download className="w-4 h-4" />
-          <span>Tải ảnh này về máy</span>
-        </button>
+        <div className="space-y-2">
+          {canShareFile && onShareCurrent && (
+            <button
+              type="button"
+              onClick={onShareCurrent}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 transition-colors cursor-pointer"
+            >
+              <Share2 className="w-4 h-4 text-cyan-300" />
+              <span>Lưu vào Ảnh / Chia sẻ</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onDownloadCurrent}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors cursor-pointer shadow-md shadow-emerald-500/20"
+          >
+            <Download className="w-4 h-4" />
+            <span>Tải ảnh này về máy</span>
+          </button>
+        </div>
       </div>
     </aside>
   );

@@ -20,9 +20,9 @@ export const DropZone: React.FC<DropZoneProps> = ({
   onSelectFolderClick,
 }) => {
   return (
-    <div className="flex-1 flex items-center justify-center p-6">
+    <div className="flex-1 flex items-center justify-center p-4 sm:p-6">
       <div
-        className={`w-full max-w-2xl rounded-2xl border-2 border-dashed p-8 sm:p-12 text-center transition-all ${
+        className={`w-full max-w-2xl rounded-2xl border-2 border-dashed p-5 sm:p-12 text-center transition-all ${
           isDragging
             ? 'border-emerald-400 bg-emerald-500/10 scale-[1.01]'
             : 'border-zinc-800 bg-zinc-900/40 hover:border-zinc-700'
@@ -50,13 +50,13 @@ export const DropZone: React.FC<DropZoneProps> = ({
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors cursor-pointer shadow-lg shadow-emerald-500/20"
           >
             <ImagePlus className="w-4 h-4" />
-            <span>Chọn ảnh từ máy</span>
+            <span>Chọn ảnh từ máy / Thư viện</span>
           </button>
 
           <button
             type="button"
             onClick={onSelectFolderClick}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+            className="hidden sm:inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
           >
             <FolderOpen className="w-4 h-4 text-cyan-400" />
             <span>Chọn cả thư mục</span>
