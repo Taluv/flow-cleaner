@@ -387,3 +387,214 @@ console.log('\n=== 4. 2K (2720x1530) Sharp PNG High-Alpha (alpha=0.49) Stress Te
   assert(elapsedMs < 250, `2K high-alpha elapsed=${elapsedMs} >= 250 ms`);
   console.log('2K (2720x1530) Sharp PNG (alpha=0.49) stress test PASSED.');
 }
+
+interface SyntheticScenario {
+  label: string;
+  W: number;
+  H: number;
+  trueCx: number;
+  trueCy: number;
+  trueR: number;
+  trueAlpha: number;
+  curveA: number;
+  feather: number;
+  maxPosErr: number;
+  maxRErr: number;
+  maxAlphaErr: number;
+  maxCurveAErr?: number;
+  maxRms: number;
+  maxElapsedMs: number;
+}
+
+function runSyntheticWatermarkCase(sc: SyntheticScenario): void {
+  const clean = new Uint8ClampedArray(sc.W * sc.H * 4);
+  const splitX = Math.round(sc.trueCx - 8);
+  for (let y = 0; y < sc.H; y++) {
+    for (let x = 0; x < sc.W; x++) {
+      const i = (y * sc.W + x) * 4;
+      const base = x < splitX ? 88 : 192;
+      const noise = ((x * 31 + y * 19) % 11) - 5;
+      clean[i] = Math.min(255, Math.max(0, base + noise));
+      clean[i + 1] = Math.min(255, Math.max(0, base - 5 + noise));
+      clean[i + 2] = Math.min(255, Math.max(0, base - 11 + noise));
+      clean[i + 3] = 255;
+    }
+  }
+
+  const wm = new Uint8ClampedArray(clean);
+  const pad = Math.ceil(sc.trueR + 18);
+  const rx0 = Math.max(0, Math.floor(sc.trueCx - pad));
+  const ry0 = Math.max(0, Math.floor(sc.trueCy - pad));
+  const rx1 = Math.min(sc.W, Math.ceil(sc.trueCx + pad));
+  const ry1 = Math.min(sc.H, Math.ceil(sc.trueCy + pad));
+  const roiW = rx1 - rx0;
+  const roiH = ry1 - ry0;
+  const curveB = Math.max(0.2, Number((0.45 - 0.44 * sc.curveA).toFixed(3)));
+  const mask = generateSparkleMask(
+    roiW,
+    roiH,
+    sc.trueCx - rx0,
+    sc.trueCy - ry0,
+    sc.trueR,
+    sc.feather,
+    sc.curveA,
+    curveB,
+  );
+  for (let y = 0; y < roiH; y++) {
+    for (let x = 0; x < roiW; x++) {
+      const a = mask[y * roiW + x] * sc.trueAlpha;
+      if (a <= 0) continue;
+      const p = ((ry0 + y) * sc.W + (rx0 + x)) * 4;
+      wm[p] = Math.round(wm[p] * (1 - a) + 255 * a);
+      wm[p + 1] = Math.round(wm[p + 1] * (1 - a) + 255 * a);
+      wm[p + 2] = Math.round(wm[p + 2] * (1 - a) + 255 * a);
+    }
+  }
+
+  const t0 = performance.now();
+  const det = detectFlowWatermark(wm, sc.W, sc.H);
+  const cleanOut = removeWatermarkRegion(wm, sc.W, sc.H, det.params);
+  const elapsedMs = performance.now() - t0;
+
+  let sumErr2 = 0;
+  let cnt = 0;
+  for (let y = 0; y < roiH; y++) {
+    for (let x = 0; x < roiW; x++) {
+      const p = ((ry0 + y) * sc.W + (rx0 + x)) * 4;
+      const err = Math.max(
+        Math.abs(cleanOut[p] - clean[p]),
+        Math.abs(cleanOut[p + 1] - clean[p + 1]),
+        Math.abs(cleanOut[p + 2] - clean[p + 2]),
+      );
+      sumErr2 += err * err;
+      cnt++;
+    }
+  }
+  const rms = Math.sqrt(sumErr2 / Math.max(1, cnt));
+  console.log(
+    `${sc.label} (${elapsedMs.toFixed(1)} ms): detected=${det.detected} cx=${det.params.cx} cy=${det.params.cy} R=${det.params.radius} curveA=${det.params.curveA} alpha=${det.params.alpha} RMS=${rms.toFixed(2)}`,
+  );
+
+  assert.equal(det.detected, true, `${sc.label} must be detected`);
+  assert(
+    Math.abs(det.params.cx - sc.trueCx) <= sc.maxPosErr,
+    `${sc.label} cx=${det.params.cx} off from ${sc.trueCx}`,
+  );
+  assert(
+    Math.abs(det.params.cy - sc.trueCy) <= sc.maxPosErr,
+    `${sc.label} cy=${det.params.cy} off from ${sc.trueCy}`,
+  );
+  assert(
+    Math.abs(det.params.radius - sc.trueR) <= sc.maxRErr,
+    `${sc.label} R=${det.params.radius} off from ${sc.trueR}`,
+  );
+  assert(
+    Math.abs(det.params.alpha - sc.trueAlpha) <= sc.maxAlphaErr,
+    `${sc.label} alpha=${det.params.alpha} off from ${sc.trueAlpha}`,
+  );
+  if (sc.maxCurveAErr !== undefined) {
+    assert(
+      Math.abs(det.params.curveA - sc.curveA) <= sc.maxCurveAErr,
+      `${sc.label} curveA=${det.params.curveA} off from ${sc.curveA}`,
+    );
+  }
+  assert(rms < sc.maxRms, `${sc.label} RMS=${rms} >= ${sc.maxRms}`);
+  assert(
+    elapsedMs < sc.maxElapsedMs,
+    `${sc.label} elapsed=${elapsedMs} >= ${sc.maxElapsedMs} ms`,
+  );
+}
+
+console.log('\n=== 5. Multi-Aspect, Cropped/Shifted, 4K & Negative Rejection Tests ===');
+runSyntheticWatermarkCase({
+  label: 'Portrait 9:16 (1080x1920)',
+  W: 1080,
+  H: 1920,
+  trueCx: 900,
+  trueCy: 1738,
+  trueR: 36.5,
+  trueAlpha: 0.31,
+  curveA: 0.33,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.0,
+  maxAlphaErr: 0.03,
+  maxRms: 1.0,
+  maxElapsedMs: 300,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Square 1:1 Gemini (1024x1024)',
+  W: 1024,
+  H: 1024,
+  trueCx: 950,
+  trueCy: 960,
+  trueR: 24.0,
+  trueAlpha: 0.5,
+  curveA: 0.0,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 2.5,
+  maxAlphaErr: 0.03,
+  maxCurveAErr: 0.1,
+  maxRms: 1.0,
+  maxElapsedMs: 250,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Cropped/Shifted 16:9 (1280x720)',
+  W: 1280,
+  H: 720,
+  trueCx: 1085,
+  trueCy: 565,
+  trueR: 27.5,
+  trueAlpha: 0.34,
+  curveA: 0.28,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.0,
+  maxAlphaErr: 0.03,
+  maxRms: 1.0,
+  maxElapsedMs: 250,
+});
+
+runSyntheticWatermarkCase({
+  label: '4K Flow (3840x2160)',
+  W: 3840,
+  H: 2160,
+  trueCx: 3475,
+  trueCy: 1805,
+  trueR: 73.0,
+  trueAlpha: 0.45,
+  curveA: 0.34,
+  feather: 0.4,
+  maxPosErr: 1.5,
+  maxRErr: 2.5,
+  maxAlphaErr: 0.03,
+  maxRms: 1.0,
+  maxElapsedMs: 500,
+});
+
+// Clean architectural grid / windows negative test (no watermark)
+{
+  const W = 1024;
+  const H = 576;
+  const cleanGrid = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const inWindow = (x % 64 >= 8 && x % 64 <= 56) && (y % 48 >= 6 && y % 48 <= 42);
+      const val = inWindow ? 215 : 70;
+      cleanGrid[i] = val;
+      cleanGrid[i + 1] = val - 4;
+      cleanGrid[i + 2] = val - 10;
+      cleanGrid[i + 3] = 255;
+    }
+  }
+  const negDet = detectFlowWatermark(cleanGrid, W, H);
+  console.log(
+    `Clean No-Watermark Negative Test: detected=${negDet.detected} confidence=${negDet.confidence}%`,
+  );
+  assert.equal(negDet.detected, false, 'Clean architectural grid must NOT trigger false detection');
+}
+console.log('Multi-Aspect, Shifted, 4K & Negative tests PASSED.');

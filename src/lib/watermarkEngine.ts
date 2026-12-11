@@ -289,16 +289,23 @@ export function getPresetParams(
   }
 }
 
-interface CandidateSpec {
+interface CandidateSeed {
   presetUsed: ResolvedPresetId;
   presetLabel: string;
-  params: WatermarkParams;
+  cx: number;
+  cy: number;
+  radius: number;
+  alpha: number;
+  feather: number;
+  curveA: number;
+  curveB: number;
+  tier0Score: number;
 }
 
 interface EvalScore {
   score: number;
   matchScore: number;
-  overallMedian: number;
+  overallMean: number;
   positiveLobes: number;
   lobeScores: [number, number, number, number];
   brightBgFraction: number;
@@ -362,7 +369,18 @@ function buildBoundaryDescriptor(
   curveA: number,
   curveB: number,
   supersample = true,
+  cache?: Map<string, BoundaryDescriptor>,
 ): BoundaryDescriptor {
+  const qR = Math.round(radius * 4) / 4;
+  const qF = Math.round(feather * 20) / 20;
+  const qA = Math.round(curveA * 100) / 100;
+  const qB = Math.round(curveB * 1000) / 1000;
+  const cacheKey = `${qR}|${qF}|${qA}|${qB}|${supersample ? 1 : 0}`;
+  if (cache) {
+    const hit = cache.get(cacheKey);
+    if (hit) return hit;
+  }
+
   const margin = Math.max(4, Math.ceil(feather * 3) + 2);
   const half = Math.ceil(radius + margin);
   const sz = half * 2;
@@ -404,7 +422,7 @@ function buildBoundaryDescriptor(
     }
   }
 
-  return {
+  const desc: BoundaryDescriptor = {
     ox: new Float32Array(oxList),
     oy: new Float32Array(oyList),
     nx: new Float32Array(nxList),
@@ -413,6 +431,32 @@ function buildBoundaryDescriptor(
     quad: new Uint8Array(quadList),
     count: oxList.length,
   };
+  cache?.set(cacheKey, desc);
+  return desc;
+}
+
+function bilinearSample(
+  field: Float32Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+): number {
+  const cx = clamp(x, 0, w - 1.001);
+  const cy = clamp(y, 0, h - 1.001);
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const ifx = 1 - fx;
+  const ify = 1 - fy;
+  const i00 = y0 * w + x0;
+  return (
+    field[i00] * (ifx * ify) +
+    field[i00 + 1] * (fx * ify) +
+    field[i00 + w] * (ifx * fy) +
+    field[i00 + w + 1] * (fx * fy)
+  );
 }
 
 function scoreDescriptor(
@@ -468,7 +512,7 @@ function scoreDescriptor(
     if (lVal > 245) brightCount++;
     const denom = Math.max(255 - lVal, 20);
     const jump = (gxv * desc.nx[k] + gyv * desc.ny[k]) / denom;
-    const cj = clamp(jump, -0.05, 0.22);
+    const cj = clamp(jump, -0.05, 0.25);
 
     const w = desc.gmag[k];
     weightedSum += cj * w;
@@ -493,20 +537,230 @@ function scoreDescriptor(
     if (lobeScores[q] > 0.005) positiveLobes++;
   }
 
-  const lobeFactor = 0.5 + (0.5 * positiveLobes) / 4;
+  const sortedLobes = lobeScores.slice().sort((a, b) => a - b);
+  const balanceBonus = clamp(
+    sortedLobes[1] / Math.max(overallMean, 0.015),
+    0,
+    1,
+  );
+  const lobeFactor =
+    0.4 + 0.35 * (positiveLobes / 4) + 0.25 * balanceBonus;
   const score = overallMean * lobeFactor;
+  // Balanced template correlation: avoids both tiny-R overfit and oversized-R sqrt(L) bloat
   const matchScore =
-    (sumW2 > 0 ? weightedSum / Math.sqrt(sumW2) : 0) * lobeFactor;
+    overallMean * lobeFactor * Math.pow(Math.max(1, sumW), 0.38);
   const brightBgFraction = totalCount > 0 ? brightCount / totalCount : 1;
 
   return {
     score,
     matchScore,
-    overallMedian: overallMean,
+    overallMean,
     positiveLobes,
     lobeScores,
     brightBgFraction,
   };
+}
+
+function getMinPlausibleRadius(imgW: number, imgH: number): number {
+  return Math.max(12, Math.min(20, Math.round(Math.min(imgW, imgH) * 0.024)));
+}
+
+/**
+ * Tier 0: Fast multi-scale pyramid sweep across the bottom-right corner
+ * using scale-invariant 36-point concave-Bezier inward/outward step pairs.
+ */
+function sweepCornerPyramid(
+  rgba: Uint8ClampedArray,
+  imgW: number,
+  imgH: number,
+): CandidateSeed[] {
+  const cornerW = Math.min(imgW, Math.max(190, Math.round(imgW * 0.24)));
+  const cornerH = Math.min(imgH, Math.max(170, Math.round(imgH * 0.26)));
+  const rx0 = imgW - cornerW;
+  const ry0 = imgH - cornerH;
+
+  const ds = Math.max(1, Math.ceil(Math.max(cornerW, cornerH) / 260));
+  const pW = Math.floor(cornerW / ds);
+  const pH = Math.floor(cornerH / ds);
+  if (pW < 24 || pH < 24) return [];
+
+  const pLuma = new Float32Array(pW * pH);
+  const invBlock = 1 / (ds * ds);
+  for (let py = 0; py < pH; py++) {
+    const sy0 = ry0 + py * ds;
+    for (let px = 0; px < pW; px++) {
+      const sx0 = rx0 + px * ds;
+      let sum = 0;
+      for (let dy = 0; dy < ds; dy++) {
+        const row = (sy0 + dy) * imgW + sx0;
+        for (let dx = 0; dx < ds; dx++) {
+          const p = (row + dx) * 4;
+          sum += 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+        }
+      }
+      pLuma[py * pW + px] = sum * invBlock;
+    }
+  }
+
+  // Log-spaced radius ladder covering minPlausibleR .. 136px
+  const maxAllowedR = Math.min(136, Math.min(imgW, imgH) * 0.16);
+  const minAllowedR = getMinPlausibleRadius(imgW, imgH);
+  const radiiDs: number[] = [];
+  for (let r = minAllowedR; r <= maxAllowedR + 1; r *= 1.22) {
+    const rDs = r / ds;
+    if (rDs >= 3.2) {
+      radiiDs.push(rDs);
+    }
+  }
+  if (radiiDs.length === 0) {
+    radiiDs.push(Math.max(3.2, 19.75 / ds));
+  }
+
+  const curveA = 0.24;
+  const curveB = 0.344;
+  const ptsPerQuad = 9;
+
+  interface Peak {
+    cx: number;
+    cy: number;
+    radius: number;
+    score: number;
+  }
+  const peaks: Peak[] = [];
+
+  for (const rDs of radiiDs) {
+    const step = Math.max(1.2, rDs * 0.18);
+    const inOx = new Float32Array(ptsPerQuad * 4);
+    const inOy = new Float32Array(ptsPerQuad * 4);
+    const outOx = new Float32Array(ptsPerQuad * 4);
+    const outOy = new Float32Array(ptsPerQuad * 4);
+    const quadIdx = new Uint8Array(ptsPerQuad * 4);
+
+    let idx = 0;
+    for (let k = 0; k < ptsPerQuad; k++) {
+      const t = 0.1 + (0.8 * k) / (ptsPerQuad - 1);
+      const u = 1 - t;
+      const u2 = u * u;
+      const t2 = t * t;
+
+      const bx = (3 * u2 * t * curveA + 3 * u * t2 * curveB + t2 * t) * rDs;
+      const by = (u2 * u + 3 * u2 * t * curveB + 3 * u * t2 * curveA) * rDs;
+
+      const dbx =
+        (3 * u2 * curveA + 6 * u * t * (curveB - curveA) + 3 * t2 * (1 - curveB)) *
+        rDs;
+      const dby =
+        (-3 * u2 * (1 - curveB) +
+          6 * u * t * (curveA - curveB) -
+          3 * t2 * curveA) *
+        rDs;
+      const len = Math.hypot(dbx, dby) + 1e-6;
+      // In Quadrant 1 (x>0, y>0), (dby, -dbx) points inward toward center (0, 0)
+      const inNx = dby / len;
+      const inNy = -dbx / len;
+
+      let q = 0;
+      for (const [sx, sy] of [
+        [1, 1],
+        [-1, 1],
+        [-1, -1],
+        [1, -1],
+      ] as const) {
+        const px = sx * bx;
+        const py = sy * by;
+        const nx = sx * inNx;
+        const ny = sy * inNy;
+        inOx[idx] = px + nx * step;
+        inOy[idx] = py + ny * step;
+        outOx[idx] = px - nx * step;
+        outOy[idx] = py - ny * step;
+        quadIdx[idx] = q++;
+        idx++;
+      }
+    }
+
+    const margin = Math.ceil(rDs + step + 1);
+    const stride = Math.max(2, Math.round(rDs * 0.15));
+    const qSums = new Float32Array(4);
+
+    for (let cyDs = margin; cyDs < pH - margin; cyDs += stride) {
+      for (let cxDs = margin; cxDs < pW - margin; cxDs += stride) {
+        qSums[0] = 0;
+        qSums[1] = 0;
+        qSums[2] = 0;
+        qSums[3] = 0;
+
+        for (let j = 0; j < idx; j++) {
+          const lIn = bilinearSample(pLuma, pW, pH, cxDs + inOx[j], cyDs + inOy[j]);
+          const lOut = bilinearSample(pLuma, pW, pH, cxDs + outOx[j], cyDs + outOy[j]);
+          const denom = Math.max(255 - lOut, 20);
+          const diff = clamp((lIn - lOut) / denom, -0.1, 0.55);
+          qSums[quadIdx[j]] += diff;
+        }
+
+        const q0 = qSums[0] / ptsPerQuad;
+        const q1 = qSums[1] / ptsPerQuad;
+        const q2 = qSums[2] / ptsPerQuad;
+        const q3 = qSums[3] / ptsPerQuad;
+
+        // Sort 4 quadrant means ascending: s0 <= s1 <= s2 <= s3
+        let s0 = q0;
+        let s1 = q1;
+        let s2 = q2;
+        let s3 = q3;
+        if (s0 > s1) { const t = s0; s0 = s1; s1 = t; }
+        if (s2 > s3) { const t = s2; s2 = s3; s3 = t; }
+        if (s0 > s2) { const t = s0; s0 = s2; s2 = t; }
+        if (s1 > s3) { const t = s1; s1 = s3; s3 = t; }
+        if (s1 > s2) { const t = s1; s1 = s2; s2 = t; }
+
+        if (s1 <= 0.025) continue;
+
+        const meanQ = 0.25 * (s0 + s1 + s2 + s3);
+        const combined = 0.35 * meanQ + 0.45 * s1 + 0.2 * s0;
+        if (combined <= 0.03) continue;
+
+        peaks.push({
+          cx: rx0 + (cxDs + 0.5 * (ds > 1 ? 1 : 0)) * ds,
+          cy: ry0 + (cyDs + 0.5 * (ds > 1 ? 1 : 0)) * ds,
+          radius: rDs * ds,
+          score: combined,
+        });
+      }
+    }
+  }
+
+  // 3D Non-Maximum Suppression
+  peaks.sort((a, b) => b.score - a.score);
+  const selected: CandidateSeed[] = [];
+
+  for (const p of peaks) {
+    const minSep = Math.max(14, p.radius * 0.65);
+    let duplicate = false;
+    for (const kept of selected) {
+      if (Math.hypot(p.cx - kept.cx, p.cy - kept.cy) < minSep) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+
+    selected.push({
+      presetUsed: p.radius >= 26 ? 'flow-scaled' : 'flow-1k',
+      presetLabel: `Tự động (${Math.round(p.radius * 2)}px)`,
+      cx: p.cx,
+      cy: p.cy,
+      radius: clamp(p.radius, 8, 138),
+      alpha: 0.31,
+      feather: 0.4,
+      curveA: 0.28,
+      curveB: curveBForA(0.28),
+      tier0Score: p.score,
+    });
+    if (selected.length >= 5) break;
+  }
+
+  return selected;
 }
 
 function estimateOptimalAlpha(
@@ -554,7 +808,7 @@ function estimateOptimalAlpha(
   let bestAlpha = priorAlpha;
   let bestAbsMed = Number.POSITIVE_INFINITY;
 
-  for (let step = 15; step <= 72; step++) {
+  for (let step = 12; step <= 74; step++) {
     const ap = step / 100;
     for (let i = 0; i < luma.length; i++) {
       const a = Math.min(mask[i] * ap, 0.88);
@@ -577,7 +831,6 @@ function estimateOptimalAlpha(
     }
   }
 
-  // Blend gently toward preset prior only if most boundary pixels are near-white (>245)
   if (brightBgFraction > 0.65) {
     const blend = clamp((brightBgFraction - 0.65) / 0.35, 0, 0.75);
     return bestAlpha * (1 - blend) + priorAlpha * blend;
@@ -724,180 +977,171 @@ function estimateAlphaFromRgbPairs(
   return { alpha: weightedMedian, pairCount: values.length };
 }
 
-/**
- * Automatically detects the Flow or Gemini sparkle watermark in the bottom-right region,
- * refines sub-pixel center & radius, and estimates the blending alpha.
- */
-export function detectFlowWatermark(
+function measureBoundaryCancellation(
+  desc: BoundaryDescriptor,
+  luma: Float32Array,
+  gxBefore: Float32Array,
+  gyBefore: Float32Array,
+  roiW: number,
+  roiH: number,
+  localCx: number,
+  localCy: number,
+  radius: number,
+  feather: number,
+  curveA: number,
+  curveB: number,
+  alpha: number,
+): number {
+  const mask = generateSparkleMask(
+    roiW,
+    roiH,
+    localCx,
+    localCy,
+    radius,
+    feather,
+    curveA,
+    curveB,
+    true,
+  );
+  const cleanLuma = new Float32Array(luma.length);
+  for (let i = 0; i < luma.length; i++) {
+    const a = Math.min(mask[i] * alpha, 0.88);
+    cleanLuma[i] = clamp((luma[i] - a * 255) / (1 - a), 0, 255);
+  }
+  const { gx: gxAfter, gy: gyAfter } = computeGradients(cleanLuma, roiW, roiH);
+
+  let energyBefore = 0;
+  let energyAfter = 0;
+  let dirBefore = 0;
+  let dirAfter = 0;
+  let sumW = 0;
+  const maxX = roiW - 2;
+  const maxY = roiH - 2;
+
+  for (let k = 0; k < desc.count; k++) {
+    const px = localCx + desc.ox[k];
+    const py = localCy + desc.oy[k];
+    if (px < 1 || py < 1 || px >= maxX || py >= maxY) continue;
+
+    const x0 = Math.floor(px);
+    const y0 = Math.floor(py);
+    const fx = px - x0;
+    const fy = py - y0;
+    const ifx = 1 - fx;
+    const ify = 1 - fy;
+    const w00 = ifx * ify;
+    const w10 = fx * ify;
+    const w01 = ifx * fy;
+    const w11 = fx * fy;
+    const i00 = y0 * roiW + x0;
+    const i10 = i00 + 1;
+    const i01 = i00 + roiW;
+    const i11 = i01 + 1;
+
+    const gxb =
+      gxBefore[i00] * w00 +
+      gxBefore[i10] * w10 +
+      gxBefore[i01] * w01 +
+      gxBefore[i11] * w11;
+    const gyb =
+      gyBefore[i00] * w00 +
+      gyBefore[i10] * w10 +
+      gyBefore[i01] * w01 +
+      gyBefore[i11] * w11;
+    const gxa =
+      gxAfter[i00] * w00 +
+      gxAfter[i10] * w10 +
+      gxAfter[i01] * w01 +
+      gxAfter[i11] * w11;
+    const gya =
+      gyAfter[i00] * w00 +
+      gyAfter[i10] * w10 +
+      gyAfter[i01] * w01 +
+      gyAfter[i11] * w11;
+
+    const jb = gxb * desc.nx[k] + gyb * desc.ny[k];
+    const ja = gxa * desc.nx[k] + gya * desc.ny[k];
+    const w = desc.gmag[k];
+
+    energyBefore += Math.abs(jb) * w;
+    energyAfter += Math.abs(ja) * w;
+    dirBefore += jb * w;
+    dirAfter += ja * w;
+    sumW += w;
+  }
+
+  if (sumW <= 0 || energyBefore <= 1e-4 || Math.abs(dirBefore) <= 1e-4) return 0;
+  // Reject if removing the candidate watermark significantly INCREASES edge energy (>10%)
+  if (energyAfter > energyBefore * 1.1) return -0.2;
+  const dirReduction = clamp(
+    (Math.abs(dirBefore) - Math.abs(dirAfter)) / Math.abs(dirBefore),
+    -1,
+    1,
+  );
+  const energyReduction = clamp(
+    (energyBefore - energyAfter) / energyBefore,
+    -1,
+    1,
+  );
+  return 0.7 * dirReduction + 0.3 * Math.max(0, energyReduction);
+}
+
+interface RefinedCandidate {
+  cx: number;
+  cy: number;
+  radius: number;
+  curveA: number;
+  curveB: number;
+  alpha: number;
+  feather: number;
+  evalScore: EvalScore;
+  reduction: number;
+  pairCount: number;
+  finalRank: number;
+}
+
+function refineCandidateFull(
   rgba: Uint8ClampedArray,
   imgW: number,
   imgH: number,
-): DetectionResult {
-  const candidates: CandidateSpec[] = [];
+  seed: CandidateSeed,
+  descCache: Map<string, BoundaryDescriptor>,
+): RefinedCandidate | null {
+  const minPlausibleR = getMinPlausibleRadius(imgW, imgH);
+  let refinedCx = clamp(Math.round(seed.cx * 2) / 2, 8, imgW - 8);
+  let refinedCy = clamp(Math.round(seed.cy * 2) / 2, 8, imgH - 8);
+  let refinedR = clamp(seed.radius, minPlausibleR, 138);
+  const sharpFeather = 0.4;
+  let refinedCurveA = seed.curveA;
+  let refinedCurveB = seed.curveB;
 
-  // 1. Flow 1K fixed
-  candidates.push({
-    presetUsed: 'flow-1k',
-    presetLabel: PRESET_LABELS['flow-1k'],
-    params: getPresetParams('flow-1k', imgW, imgH),
-  });
+  const wideRadiusPad = Math.ceil(refinedR * 1.32);
+  const coarseRange = Math.max(6, Math.min(28, Math.round(refinedR * 0.28)));
+  const coarseStep = Math.max(1, Math.round(refinedR * 0.08));
 
-  // 2. Flow Scaled
-  const s = Math.min(imgW, imgH) / 576;
-  if (Math.abs(s - 1) > 0.05) {
-    candidates.push({
-      presetUsed: 'flow-scaled',
-      presetLabel: PRESET_LABELS['flow-scaled'],
-      params: getPresetParams('flow-scaled', imgW, imgH),
-    });
-  }
-
-  // 3. Flow 2K fixed
-  if (imgW >= 1600 && imgH >= 900) {
-    candidates.push({
-      presetUsed: 'flow-scaled',
-      presetLabel: 'Flow 2K (Cố định)',
-      params: {
-        cx: imgW - 192.5,
-        cy: imgH - 192.5,
-        radius: 39.0,
-        alpha: 0.305,
-        feather: 0.4,
-        edgeExpand: 2.4,
-        curveA: 0.34,
-        curveB: 0.3,
-      },
-    });
-  }
-
-  // 4. Gemini 48
-  candidates.push({
-    presetUsed: 'gemini-48',
-    presetLabel: PRESET_LABELS['gemini-48'],
-    params: getPresetParams('gemini-48', imgW, imgH),
-  });
-
-  // 5. Gemini 96
-  if (imgW > 1024 && imgH > 1024) {
-    candidates.push({
-      presetUsed: 'gemini-96',
-      presetLabel: PRESET_LABELS['gemini-96'],
-      params: getPresetParams('gemini-96', imgW, imgH),
-    });
-  }
-
-  let bestCand: CandidateSpec | null = null;
-  let bestEval: EvalScore | null = null;
-
-  for (const cand of candidates) {
-    const { cx, cy, radius, curveA, curveB } = cand.params;
-    const isLargeCand = radius > 28;
-    const candSearchSpan = isLargeCand ? 14 : 0;
-    const pad = Math.ceil(radius + candSearchSpan + 14);
-    if (
-      cx - radius < 0 ||
-      cy - radius < 0 ||
-      cx + radius >= imgW ||
-      cy + radius >= imgH
-    ) {
-      continue;
-    }
-
-    const rx0 = Math.max(0, Math.floor(cx - pad));
-    const ry0 = Math.max(0, Math.floor(cy - pad));
-    const rx1 = Math.min(imgW, Math.ceil(cx + pad));
-    const ry1 = Math.min(imgH, Math.ceil(cy + pad));
-    const roiW = rx1 - rx0;
-    const roiH = ry1 - ry0;
-    if (roiW < 16 || roiH < 16) continue;
-
-    const luma = extractLumaRoi(rgba, imgW, imgH, rx0, ry0, roiW, roiH);
-    const { gx, gy } = computeGradients(luma, roiW, roiH);
-    const detectFeather = isLargeCand ? 2.6 : 0.45;
-    const desc = buildBoundaryDescriptor(
-      radius,
-      detectFeather,
-      curveA,
-      curveB,
-      false,
-    );
-    const offsets = isLargeCand ? [-14, 0, 14] : [0];
-
-    for (const dy of offsets) {
-      for (const dx of offsets) {
-        const ev = scoreDescriptor(
-          desc,
-          luma,
-          gx,
-          gy,
-          roiW,
-          roiH,
-          cx + dx - rx0,
-          cy + dy - ry0,
-        );
-
-        if (!bestEval || ev.score > bestEval.score) {
-          bestEval = ev;
-          bestCand = {
-            ...cand,
-            params: {
-              ...cand.params,
-              cx: cx + dx,
-              cy: cy + dy,
-            },
-          };
-        }
-      }
-    }
-  }
-
-  const fallbackPreset: ResolvedPresetId =
-    Math.min(imgW, imgH) <= 600 ? 'flow-1k' : 'flow-scaled';
-
-  if (!bestCand || !bestEval) {
-    return {
-      detected: false,
-      confidence: 0,
-      presetUsed: fallbackPreset,
-      presetLabel: PRESET_LABELS[fallbackPreset],
-      params: getPresetParams(fallbackPreset, imgW, imgH),
-      lobeScores: [0, 0, 0, 0],
-    };
-  }
-
-  // Refine (cx, cy, radius, curve) around best candidate using precomputed sparse boundary descriptors
-  let refinedCx = Math.round(bestCand.params.cx * 2) / 2;
-  let refinedCy = Math.round(bestCand.params.cy * 2) / 2;
-  let refinedR = bestCand.params.radius;
-  const sharpFeather = bestCand.params.feather;
-  let refinedCurveA = bestCand.params.curveA;
-  let refinedCurveB = bestCand.params.curveB;
-
-  const candScale = Math.max(1, refinedR / 19.75);
-  const coarseRange = Math.min(28, Math.round(8 * candScale));
-  const coarseStep = Math.max(2, Math.round(1.5 * candScale));
-
-  const pad = Math.ceil(refinedR + coarseRange + Math.round(5 * candScale) + 12);
+  const pad = Math.ceil(wideRadiusPad + coarseRange + 10);
   const rx0 = Math.max(0, Math.floor(refinedCx - pad));
   const ry0 = Math.max(0, Math.floor(refinedCy - pad));
   const rx1 = Math.min(imgW, Math.ceil(refinedCx + pad));
   const ry1 = Math.min(imgH, Math.ceil(refinedCy + pad));
   const roiW = rx1 - rx0;
   const roiH = ry1 - ry0;
+  if (roiW < 24 || roiH < 24) return null;
+
   const luma = extractLumaRoi(rgba, imgW, imgH, rx0, ry0, roiW, roiH);
   const { gx, gy } = computeGradients(luma, roiW, roiH);
 
-  // Stage 1: Wide capture basin
-  const stage1Feather = Math.min(2.6, Math.max(0.8, 0.95 * candScale));
+  // Stage A1: Coarse center snap
+  const stage1Feather = clamp(refinedR * 0.04, 0.65, 1.8);
   const s1Desc = buildBoundaryDescriptor(
     refinedR,
     stage1Feather,
     refinedCurveA,
     refinedCurveB,
     false,
+    descCache,
   );
-  let stage1Best = -Number.POSITIVE_INFINITY;
-  let stage1BestMatch = -Number.POSITIVE_INFINITY;
+  let bestCenterScore = -Number.POSITIVE_INFINITY;
   const nominalCx = refinedCx;
   const nominalCy = refinedCy;
 
@@ -915,28 +1159,40 @@ export function detectFlowWatermark(
         cCx - rx0,
         cCy - ry0,
       );
-      if (ev.score > stage1Best) {
-        stage1Best = ev.score;
-        stage1BestMatch = ev.matchScore;
+      if (ev.score > bestCenterScore) {
+        bestCenterScore = ev.score;
         refinedCx = cCx;
         refinedCy = cCy;
       }
     }
   }
 
-  if (candScale > 1.25) {
-    const baseStage1R = refinedR;
-    for (const mult of [-2, 2]) {
-      const cR = Math.max(10, Math.round(baseStage1R + mult * candScale));
-      const rDesc = buildBoundaryDescriptor(
+  // Stage A2: Wide geometric radius lock across ALL resolutions (7 geometric steps x 4 shapes)
+  const stageAFeather = 0.5;
+  const baseStageAR = refinedR;
+  let bestMatch = -Number.POSITIVE_INFINITY;
+  const minSweepR = Math.max(minPlausibleR, Math.round(baseStageAR * 0.78));
+  const maxSweepR = Math.min(138, Math.round(baseStageAR * 1.24));
+
+  for (let i = 0; i < 7; i++) {
+    const frac = i / 6;
+    const cR = clamp(
+      Math.round((minSweepR * Math.pow(maxSweepR / Math.max(minPlausibleR, minSweepR), frac)) * 2) / 2,
+      minPlausibleR,
+      138,
+    );
+    for (const cA of [0.0, 0.18, 0.3, 0.36]) {
+      const cB = curveBForA(cA);
+      const desc = buildBoundaryDescriptor(
         cR,
-        stage1Feather,
-        refinedCurveA,
-        refinedCurveB,
+        stageAFeather,
+        cA,
+        cB,
         false,
+        descCache,
       );
       const ev = scoreDescriptor(
-        rDesc,
+        desc,
         luma,
         gx,
         gy,
@@ -945,34 +1201,35 @@ export function detectFlowWatermark(
         refinedCx - rx0,
         refinedCy - ry0,
       );
-      if (ev.matchScore > stage1BestMatch) {
-        stage1BestMatch = ev.matchScore;
+      if (ev.matchScore > bestMatch) {
+        bestMatch = ev.matchScore;
         refinedR = cR;
+        refinedCurveA = cA;
+        refinedCurveB = cB;
       }
     }
   }
 
-  // Stage 2: Medium lock
-  const stage2Feather = 0.65;
-  const stage2Step = Math.max(1, Math.floor(coarseStep / 2));
-  const s2Desc = buildBoundaryDescriptor(
+  // Stage A3: Medium 1px center snap with locked coarse R
+  const medRange = Math.max(2, Math.round(refinedR * 0.08));
+  const medDesc = buildBoundaryDescriptor(
     refinedR,
-    stage2Feather,
+    stageAFeather,
     refinedCurveA,
     refinedCurveB,
     false,
+    descCache,
   );
-  const medBaseCx = refinedCx;
-  const medBaseCy = refinedCy;
-  let stage2Best = -Number.POSITIVE_INFINITY;
-  let stage2BestMatch = -Number.POSITIVE_INFINITY;
+  const medCx = refinedCx;
+  const medCy = refinedCy;
+  let bestMedScore = -Number.POSITIVE_INFINITY;
 
-  for (let dy = -coarseStep; dy <= coarseStep; dy += stage2Step) {
-    for (let dx = -coarseStep; dx <= coarseStep; dx += stage2Step) {
-      const cCx = medBaseCx + dx;
-      const cCy = medBaseCy + dy;
+  for (let dy = -medRange; dy <= medRange; dy++) {
+    for (let dx = -medRange; dx <= medRange; dx++) {
+      const cCx = medCx + dx;
+      const cCy = medCy + dy;
       const ev = scoreDescriptor(
-        s2Desc,
+        medDesc,
         luma,
         gx,
         gy,
@@ -981,28 +1238,42 @@ export function detectFlowWatermark(
         cCx - rx0,
         cCy - ry0,
       );
-      if (ev.score > stage2Best) {
-        stage2Best = ev.score;
-        stage2BestMatch = ev.matchScore;
+      if (ev.score > bestMedScore) {
+        bestMedScore = ev.score;
         refinedCx = cCx;
         refinedCy = cCy;
       }
     }
   }
 
-  if (candScale > 1.25) {
-    const rSpan = Math.round(1.5 * candScale);
-    const medBaseR = refinedR;
-    for (let cR = Math.max(10, medBaseR - rSpan); cR <= medBaseR + rSpan; cR += 1) {
-      const rDesc = buildBoundaryDescriptor(
+  // Stage A4: Joint 2D fine (radius x curveA) lock (5 radii x 5 curves)
+  const fineRStep = Math.max(0.5, Math.round((refinedR * 0.025) * 2) / 2);
+  const fineRSpan = fineRStep * 2;
+  const fineBaseR = refinedR;
+  const fineBaseA = refinedCurveA;
+  const jointCurves = Array.from(
+    new Set(
+      [-0.1, -0.05, 0, 0.05, 0.1].map((da) =>
+        clamp(Math.round((fineBaseA + da) * 100) / 100, 0, 0.4),
+      ),
+    ),
+  );
+  bestMatch = -Number.POSITIVE_INFINITY;
+
+  for (const cA of jointCurves) {
+    const cB = curveBForA(cA);
+    for (let dr = -fineRSpan; dr <= fineRSpan + 1e-6; dr += fineRStep) {
+      const cR = clamp(Math.round((fineBaseR + dr) * 2) / 2, minPlausibleR, 138);
+      const desc = buildBoundaryDescriptor(
         cR,
-        stage2Feather,
-        refinedCurveA,
-        refinedCurveB,
+        stageAFeather,
+        cA,
+        cB,
         false,
+        descCache,
       );
       const ev = scoreDescriptor(
-        rDesc,
+        desc,
         luma,
         gx,
         gy,
@@ -1011,34 +1282,36 @@ export function detectFlowWatermark(
         refinedCx - rx0,
         refinedCy - ry0,
       );
-      if (ev.matchScore > stage2BestMatch) {
-        stage2BestMatch = ev.matchScore;
+      if (ev.matchScore > bestMatch) {
+        bestMatch = ev.matchScore;
         refinedR = cR;
+        refinedCurveA = cA;
+        refinedCurveB = cB;
       }
     }
   }
 
-  // Stage 3: Tight ROI + Pass 3a (0.5px center snap) -> Pass 3b (joint R, curveA) -> Pass 3c (polish)
-  const pad3 = Math.ceil(refinedR + 10);
+  // Stage B: Sub-pixel precision lock in tight ROI (supersample = true, uniform sharpFeather = 0.4)
+  const pad3 = Math.ceil(refinedR + 12);
   const rx0_3 = Math.max(0, Math.floor(refinedCx - pad3));
   const ry0_3 = Math.max(0, Math.floor(refinedCy - pad3));
   const rx1_3 = Math.min(imgW, Math.ceil(refinedCx + pad3));
   const ry1_3 = Math.min(imgH, Math.ceil(refinedCy + pad3));
   const roiW3 = rx1_3 - rx0_3;
   const roiH3 = ry1_3 - ry0_3;
+  if (roiW3 < 16 || roiH3 < 16) return null;
+
   const luma3 = extractLumaRoi(rgba, imgW, imgH, rx0_3, ry0_3, roiW3, roiH3);
   const { gx: gx3, gy: gy3 } = computeGradients(luma3, roiW3, roiH3);
 
-  // Pass 3a: 0.5px center snap in +-2px
   let winDesc = buildBoundaryDescriptor(
     refinedR,
     sharpFeather,
     refinedCurveA,
     refinedCurveB,
     true,
+    descCache,
   );
-  const s3BaseCx = refinedCx;
-  const s3BaseCy = refinedCy;
   let bestRefinedEval = scoreDescriptor(
     winDesc,
     luma3,
@@ -1046,14 +1319,17 @@ export function detectFlowWatermark(
     gy3,
     roiW3,
     roiH3,
-    s3BaseCx - rx0_3,
-    s3BaseCy - ry0_3,
+    refinedCx - rx0_3,
+    refinedCy - ry0_3,
   );
 
-  for (let dy = -2; dy <= 2; dy += 0.5) {
-    for (let dx = -2; dx <= 2; dx += 0.5) {
-      const cCx = s3BaseCx + dx;
-      const cCy = s3BaseCy + dy;
+  // B1: 0.5px center snap in +-1.5px
+  const b1Cx = refinedCx;
+  const b1Cy = refinedCy;
+  for (let dy = -1.5; dy <= 1.5; dy += 0.5) {
+    for (let dx = -1.5; dx <= 1.5; dx += 0.5) {
+      const cCx = b1Cx + dx;
+      const cCy = b1Cy + dy;
       const ev = scoreDescriptor(
         winDesc,
         luma3,
@@ -1072,77 +1348,26 @@ export function detectFlowWatermark(
     }
   }
 
-  // Pass 3b: Joint (R, curveA) lock at snapped center for 2K/4K using Cauchy-Schwarz matchScore
-  if (candScale > 1.25) {
-    const isFlow =
-      bestCand.presetUsed === 'flow-1k' || bestCand.presetUsed === 'flow-scaled';
-    const curveCandidates = isFlow
-      ? [0.2, 0.25, 0.3, 0.35, 0.39]
-      : [refinedCurveA];
-    const baseJointR = refinedR;
-    const baseCurveB = refinedCurveB;
-
-    for (const cA of curveCandidates) {
-      const cB = isFlow ? curveBForA(cA) : baseCurveB;
-      for (let dr = -4; dr <= 5; dr++) {
-        const cR = Math.max(6, baseJointR + dr);
-        const desc = buildBoundaryDescriptor(cR, sharpFeather, cA, cB, true);
-        const ev = scoreDescriptor(
-          desc,
-          luma3,
-          gx3,
-          gy3,
-          roiW3,
-          roiH3,
-          refinedCx - rx0_3,
-          refinedCy - ry0_3,
-        );
-        if (ev.matchScore > bestRefinedEval.matchScore) {
-          bestRefinedEval = ev;
-          refinedR = cR;
-          refinedCurveA = cA;
-          refinedCurveB = cB;
-          winDesc = desc;
-        }
-      }
-    }
-  }
-
-  // Pass 3c: Final 0.5px center + 0.5px radius polish
-  const baseCx = refinedCx;
-  const baseCy = refinedCy;
-  for (let dy = -1; dy <= 1; dy += 0.5) {
-    for (let dx = -1; dx <= 1; dx += 0.5) {
-      const cCx = baseCx + dx;
-      const cCy = baseCy + dy;
-      const ev = scoreDescriptor(
-        winDesc,
-        luma3,
-        gx3,
-        gy3,
-        roiW3,
-        roiH3,
-        cCx - rx0_3,
-        cCy - ry0_3,
-      );
-      if (ev.score > bestRefinedEval.score) {
-        bestRefinedEval = ev;
-        refinedCx = cCx;
-        refinedCy = cCy;
-      }
-    }
-  }
-
-  const basePolishR = refinedR;
-  const radiusThreshold = candScale > 1.25 ? 1.0 : 1.06;
-  for (const dr of [-0.5, 0.5]) {
-    const cR = Math.max(6, basePolishR + dr);
+  // B2a: Constant-waist diagonal probe (R, curveA) at sharp supersampled resolution
+  const diagBaseR = refinedR;
+  const diagBaseA = refinedCurveA;
+  for (const da of [-0.16, -0.08, 0.08, 0.16]) {
+    const cA = clamp(Math.round((diagBaseA + da) * 100) / 100, 0, 0.4);
+    if (cA === diagBaseA) continue;
+    const actualDa = cA - diagBaseA;
+    const cR = clamp(
+      Math.round(diagBaseR * (1 - 0.65 * actualDa) * 2) / 2,
+      minPlausibleR,
+      138,
+    );
+    const cB = curveBForA(cA);
     const desc = buildBoundaryDescriptor(
       cR,
       sharpFeather,
-      refinedCurveA,
-      refinedCurveB,
+      cA,
+      cB,
       true,
+      descCache,
     );
     const ev = scoreDescriptor(
       desc,
@@ -1154,63 +1379,483 @@ export function detectFlowWatermark(
       refinedCx - rx0_3,
       refinedCy - ry0_3,
     );
-    if (ev.matchScore > bestRefinedEval.matchScore * radiusThreshold) {
+    if (ev.matchScore > bestRefinedEval.matchScore) {
       bestRefinedEval = ev;
       refinedR = cR;
+      refinedCurveA = cA;
+      refinedCurveB = cB;
+      winDesc = desc;
     }
   }
 
-  const detected =
-    bestRefinedEval.score > 0.01 && bestRefinedEval.positiveLobes >= 3;
-
-  const gradAlpha = detected
-    ? estimateOptimalAlpha(
+  // B2b: Joint (R, curveA) polish in +-1.5px x +-0.04, then +-0.25px R & +-0.02 curveA
+  const b2BaseR = refinedR;
+  const b2BaseA = refinedCurveA;
+  const b2Curves = Array.from(
+    new Set([-0.04, 0, 0.04].map((da) => clamp(Math.round((b2BaseA + da) * 100) / 100, 0, 0.4))),
+  );
+  for (const cA of b2Curves) {
+    const cB = curveBForA(cA);
+    for (let dr = -1.5; dr <= 1.5; dr += 0.5) {
+      const cR = clamp(b2BaseR + dr, minPlausibleR, 138);
+      const desc = buildBoundaryDescriptor(
+        cR,
+        sharpFeather,
+        cA,
+        cB,
+        true,
+        descCache,
+      );
+      const ev = scoreDescriptor(
+        desc,
         luma3,
+        gx3,
+        gy3,
         roiW3,
         roiH3,
         refinedCx - rx0_3,
         refinedCy - ry0_3,
-        refinedR,
-        sharpFeather,
-        refinedCurveA,
-        refinedCurveB,
-        bestCand.params.alpha,
-        bestRefinedEval.brightBgFraction,
-      )
-    : bestCand.params.alpha;
+      );
+      if (ev.matchScore > bestRefinedEval.matchScore) {
+        bestRefinedEval = ev;
+        refinedR = cR;
+        refinedCurveA = cA;
+        refinedCurveB = cB;
+        winDesc = desc;
+      }
+    }
+  }
+  const b2QuarterR = refinedR;
+  for (const dr of [-0.25, 0.25]) {
+    const cR = clamp(b2QuarterR + dr, minPlausibleR, 138);
+    const desc = buildBoundaryDescriptor(
+      cR,
+      sharpFeather,
+      refinedCurveA,
+      refinedCurveB,
+      true,
+      descCache,
+    );
+    const ev = scoreDescriptor(
+      desc,
+      luma3,
+      gx3,
+      gy3,
+      roiW3,
+      roiH3,
+      refinedCx - rx0_3,
+      refinedCy - ry0_3,
+    );
+    if (ev.matchScore > bestRefinedEval.matchScore) {
+      bestRefinedEval = ev;
+      refinedR = cR;
+      winDesc = desc;
+    }
+  }
 
-  let finalAlpha = bestCand.params.alpha;
-  if (detected) {
-    const { alpha: pairAlpha, pairCount } = estimateAlphaFromRgbPairs(
+  // B3: Fine curveA polish (+-0.02 step)
+  const b3BaseA = refinedCurveA;
+  for (const da of [-0.02, 0.02]) {
+    const cA = clamp(Math.round((b3BaseA + da) * 100) / 100, 0, 0.42);
+    const cB = curveBForA(cA);
+    const desc = buildBoundaryDescriptor(
+      refinedR,
+      sharpFeather,
+      cA,
+      cB,
+      true,
+      descCache,
+    );
+    const ev = scoreDescriptor(
+      desc,
+      luma3,
+      gx3,
+      gy3,
+      roiW3,
+      roiH3,
+      refinedCx - rx0_3,
+      refinedCy - ry0_3,
+    );
+    if (ev.matchScore > bestRefinedEval.matchScore) {
+      bestRefinedEval = ev;
+      refinedCurveA = cA;
+      refinedCurveB = cB;
+      winDesc = desc;
+    }
+  }
+
+  // B4: Final 0.25px center polish in +-0.5px
+  const b4Cx = refinedCx;
+  const b4Cy = refinedCy;
+  for (let dy = -0.5; dy <= 0.5; dy += 0.25) {
+    for (let dx = -0.5; dx <= 0.5; dx += 0.25) {
+      const cCx = b4Cx + dx;
+      const cCy = b4Cy + dy;
+      const ev = scoreDescriptor(
+        winDesc,
+        luma3,
+        gx3,
+        gy3,
+        roiW3,
+        roiH3,
+        cCx - rx0_3,
+        cCy - ry0_3,
+      );
+      if (ev.score > bestRefinedEval.score) {
+        bestRefinedEval = ev;
+        refinedCx = cCx;
+        refinedCy = cCy;
+      }
+    }
+  }
+
+  // Stage C: Dual alpha estimation + closed-loop boundary energy cancellation check
+  const gradAlpha = estimateOptimalAlpha(
+    luma3,
+    roiW3,
+    roiH3,
+    refinedCx - rx0_3,
+    refinedCy - ry0_3,
+    refinedR,
+    sharpFeather,
+    refinedCurveA,
+    refinedCurveB,
+    seed.alpha,
+    bestRefinedEval.brightBgFraction,
+  );
+
+  const { alpha: pairAlpha, pairCount } = estimateAlphaFromRgbPairs(
+    rgba,
+    imgW,
+    imgH,
+    refinedCx,
+    refinedCy,
+    refinedR,
+    refinedCurveA,
+    refinedCurveB,
+  );
+
+  let finalAlpha = gradAlpha;
+  if (pairCount >= 20) {
+    finalAlpha =
+      Math.abs(pairAlpha - gradAlpha) <= 0.08
+        ? 0.65 * pairAlpha + 0.35 * gradAlpha
+        : pairAlpha;
+  } else if (pairCount >= 8) {
+    finalAlpha =
+      Math.abs(pairAlpha - gradAlpha) <= 0.08
+        ? 0.5 * pairAlpha + 0.5 * gradAlpha
+        : 0.35 * pairAlpha + 0.65 * gradAlpha;
+  }
+  finalAlpha = clamp(finalAlpha, 0.12, 0.74);
+
+  const reduction = measureBoundaryCancellation(
+    winDesc,
+    luma3,
+    gx3,
+    gy3,
+    roiW3,
+    roiH3,
+    refinedCx - rx0_3,
+    refinedCy - ry0_3,
+    refinedR,
+    sharpFeather,
+    refinedCurveA,
+    refinedCurveB,
+    finalAlpha,
+  );
+
+  const pairFactor =
+    pairCount >= 12
+      ? 1.15 + Math.min(0.3, (pairCount - 12) * 0.004)
+      : pairCount >= 6
+        ? 1.0
+        : pairCount >= 3
+          ? 0.72
+          : 0.42;
+  const finalRank =
+    bestRefinedEval.matchScore *
+    (0.35 + 0.65 * clamp(reduction, 0, 1)) *
+    pairFactor;
+
+  return {
+    cx: refinedCx,
+    cy: refinedCy,
+    radius: refinedR,
+    curveA: refinedCurveA,
+    curveB: refinedCurveB,
+    alpha: finalAlpha,
+    feather: sharpFeather,
+    evalScore: bestRefinedEval,
+    reduction,
+    pairCount,
+    finalRank,
+  };
+}
+
+/**
+ * Automatically detects the Flow or Gemini sparkle watermark in the bottom-right region
+ * via multi-scale pyramid sweep + universal scale/shape lock + closed-loop verification.
+ */
+export function detectFlowWatermark(
+  rgba: Uint8ClampedArray,
+  imgW: number,
+  imgH: number,
+): DetectionResult {
+  const fallbackPreset: ResolvedPresetId =
+    Math.min(imgW, imgH) <= 600 ? 'flow-1k' : 'flow-scaled';
+
+  const descCache = new Map<string, BoundaryDescriptor>();
+
+  // Tier 0: Universal bottom-right corner multi-scale pyramid sweep
+  const seeds: CandidateSeed[] = sweepCornerPyramid(rgba, imgW, imgH);
+
+  // Add nominal preset priors so calibrated Flow/Gemini locations are always represented
+  const addNominalPreset = (presetId: ResolvedPresetId) => {
+    const p = getPresetParams(presetId, imgW, imgH);
+    if (
+      p.cx - p.radius < 0 ||
+      p.cy - p.radius < 0 ||
+      p.cx + p.radius >= imgW ||
+      p.cy + p.radius >= imgH
+    ) {
+      return;
+    }
+    seeds.push({
+      presetUsed: presetId,
+      presetLabel: PRESET_LABELS[presetId],
+      cx: p.cx,
+      cy: p.cy,
+      radius: p.radius,
+      alpha: p.alpha,
+      feather: p.feather,
+      curveA: p.curveA,
+      curveB: p.curveB,
+      tier0Score: 0,
+    });
+  };
+
+  addNominalPreset('flow-1k');
+  addNominalPreset('flow-scaled');
+  if (imgW >= 1600 && imgH >= 900) {
+    seeds.push({
+      presetUsed: 'flow-scaled',
+      presetLabel: 'Flow 2K (Cố định)',
+      cx: imgW - 192.5,
+      cy: imgH - 192.5,
+      radius: 39.0,
+      alpha: 0.305,
+      feather: 0.4,
+      curveA: 0.34,
+      curveB: 0.3,
+      tier0Score: 0,
+    });
+  }
+  addNominalPreset('gemini-48');
+  if (imgW > 1024 && imgH > 1024) {
+    addNominalPreset('gemini-96');
+  }
+
+  // Tier 1 Fast Full-Res Pre-Screen across all seeds using uniform sharp feather
+  interface ScreenedSeed {
+    seed: CandidateSeed;
+    screenRank: number;
+  }
+  const screened: ScreenedSeed[] = [];
+
+  for (const seed of seeds) {
+    const quickSpan = Math.max(4, Math.min(12, Math.round(seed.radius * 0.2)));
+    const quickPad = Math.ceil(seed.radius * 1.15 + quickSpan + 8);
+    const rx0 = Math.max(0, Math.floor(seed.cx - quickPad));
+    const ry0 = Math.max(0, Math.floor(seed.cy - quickPad));
+    const rx1 = Math.min(imgW, Math.ceil(seed.cx + quickPad));
+    const ry1 = Math.min(imgH, Math.ceil(seed.cy + quickPad));
+    const roiW = rx1 - rx0;
+    const roiH = ry1 - ry0;
+    if (roiW < 20 || roiH < 20) continue;
+
+    const luma = extractLumaRoi(rgba, imgW, imgH, rx0, ry0, roiW, roiH);
+    const { gx, gy } = computeGradients(luma, roiW, roiH);
+
+    // Quick center snap
+    const snapFeather = clamp(seed.radius * 0.04, 0.7, 2.0);
+    const snapDesc = buildBoundaryDescriptor(
+      seed.radius,
+      snapFeather,
+      seed.curveA,
+      seed.curveB,
+      false,
+      descCache,
+    );
+    let qCx = seed.cx;
+    let qCy = seed.cy;
+    let bestSnapScore = -Number.POSITIVE_INFINITY;
+    const qStep = Math.max(1, Math.round(seed.radius * 0.1));
+
+    for (let dy = -quickSpan; dy <= quickSpan; dy += qStep) {
+      for (let dx = -quickSpan; dx <= quickSpan; dx += qStep) {
+        const ev = scoreDescriptor(
+          snapDesc,
+          luma,
+          gx,
+          gy,
+          roiW,
+          roiH,
+          seed.cx + dx - rx0,
+          seed.cy + dy - ry0,
+        );
+        if (ev.score > bestSnapScore) {
+          bestSnapScore = ev.score;
+          qCx = seed.cx + dx;
+          qCy = seed.cy + dy;
+        }
+      }
+    }
+
+    // Quick 3-scale x 2-shape check using uniform feather = 0.55
+    let bestScreenRank = -Number.POSITIVE_INFINITY;
+    let bestQuickR = seed.radius;
+    let bestQuickA = seed.curveA;
+
+    for (const rMult of [0.88, 1.0, 1.12]) {
+      const cR = clamp(Math.round(seed.radius * rMult * 2) / 2, getMinPlausibleRadius(imgW, imgH), 138);
+      for (const cA of [0.0, 0.3]) {
+        const desc = buildBoundaryDescriptor(
+          cR,
+          0.55,
+          cA,
+          curveBForA(cA),
+          false,
+          descCache,
+        );
+        const ev = scoreDescriptor(
+          desc,
+          luma,
+          gx,
+          gy,
+          roiW,
+          roiH,
+          qCx - rx0,
+          qCy - ry0,
+        );
+        if (ev.matchScore > bestScreenRank) {
+          bestScreenRank = ev.matchScore;
+          bestQuickR = cR;
+          bestQuickA = cA;
+        }
+      }
+    }
+
+    const { pairCount: quickPairs } = estimateAlphaFromRgbPairs(
       rgba,
       imgW,
       imgH,
-      refinedCx,
-      refinedCy,
-      refinedR,
-      refinedCurveA,
-      refinedCurveB,
+      qCx,
+      qCy,
+      bestQuickR,
+      bestQuickA,
+      curveBForA(bestQuickA),
     );
+    const quickPairFactor =
+      quickPairs >= 12 ? 1.35 : quickPairs >= 6 ? 1.05 : 0.72;
 
-    if (pairCount >= 20) {
-      finalAlpha =
-        Math.abs(pairAlpha - gradAlpha) <= 0.08
-          ? 0.65 * pairAlpha + 0.35 * gradAlpha
-          : pairAlpha;
-    } else if (pairCount >= 8) {
-      finalAlpha =
-        Math.abs(pairAlpha - gradAlpha) <= 0.08
-          ? 0.5 * pairAlpha + 0.5 * gradAlpha
-          : 0.35 * pairAlpha + 0.65 * gradAlpha;
-    } else {
-      finalAlpha = gradAlpha;
-    }
-    finalAlpha = clamp(finalAlpha, 0.16, 0.72);
+    screened.push({
+      seed: {
+        ...seed,
+        cx: qCx,
+        cy: qCy,
+        radius: bestQuickR,
+        curveA: bestQuickA,
+        curveB: curveBForA(bestQuickA),
+      },
+      screenRank: bestScreenRank * quickPairFactor,
+    });
   }
 
+  screened.sort((a, b) => b.screenRank - a.screenRank);
+
+  // Keep Top 2 distinct screened seeds plus top nominal preset if not already covered (max 3 seeds)
+  const topSeeds: CandidateSeed[] = [];
+  for (const s of screened) {
+    const sep = Math.max(14, s.seed.radius * 0.55);
+    const dup = topSeeds.some(
+      (k) =>
+        Math.hypot(k.cx - s.seed.cx, k.cy - s.seed.cy) < sep &&
+        Math.abs(k.radius - s.seed.radius) < Math.max(4, s.seed.radius * 0.18),
+    );
+    if (!dup) {
+      topSeeds.push(s.seed);
+      if (topSeeds.length >= 2) break;
+    }
+  }
+  const bestNominalScreened = screened.find((s) => s.seed.tier0Score === 0);
+  if (bestNominalScreened) {
+    const dup = topSeeds.some(
+      (k) =>
+        Math.hypot(k.cx - bestNominalScreened.seed.cx, k.cy - bestNominalScreened.seed.cy) < 10 &&
+        Math.abs(k.radius - bestNominalScreened.seed.radius) < 4,
+    );
+    if (!dup) {
+      topSeeds.push(bestNominalScreened.seed);
+    }
+  }
+
+  // Full Sub-Pixel Refinement + Closed-Loop Verification on Top seeds (early-exit on crisp lock)
+  let winner: RefinedCandidate | null = null;
+  for (let i = 0; i < topSeeds.length; i++) {
+    const seed = topSeeds[i];
+    const refined = refineCandidateFull(rgba, imgW, imgH, seed, descCache);
+    if (!refined) continue;
+    if (!winner || refined.finalRank > winner.finalRank) {
+      winner = refined;
+    }
+    if (
+      i === 0 &&
+      refined.pairCount >= 24 &&
+      refined.reduction >= 0.65 &&
+      refined.evalScore.score >= 0.1 &&
+      refined.evalScore.positiveLobes >= 4
+    ) {
+      break;
+    }
+  }
+
+  if (!winner) {
+    return {
+      detected: false,
+      confidence: 0,
+      presetUsed: fallbackPreset,
+      presetLabel: PRESET_LABELS[fallbackPreset],
+      params: getPresetParams(fallbackPreset, imgW, imgH),
+      lobeScores: [0, 0, 0, 0],
+    };
+  }
+
+  const detected =
+    winner.evalScore.score > 0.011 &&
+    (winner.evalScore.positiveLobes >= 3 ||
+      (winner.evalScore.positiveLobes >= 2 &&
+        winner.evalScore.brightBgFraction > 0.35)) &&
+    (winner.reduction > 0.12 ||
+      (winner.pairCount >= 12 &&
+        winner.evalScore.positiveLobes === 4 &&
+        winner.evalScore.score > 0.05 &&
+        winner.reduction > 0.0));
+
   const confidence = detected
-    ? clamp(Math.round((bestRefinedEval.score / 0.045) * 100), 35, 99)
-    : clamp(Math.round((Math.max(0, bestRefinedEval.score) / 0.045) * 100), 0, 34);
+    ? clamp(
+        Math.round(
+          (winner.evalScore.score / 0.045) * 70 +
+            clamp(winner.reduction, 0, 1) * 35,
+        ),
+        40,
+        99,
+      )
+    : clamp(
+        Math.round((Math.max(0, winner.evalScore.score) / 0.045) * 100),
+        0,
+        34,
+      );
 
   if (!detected) {
     return {
@@ -1219,26 +1864,45 @@ export function detectFlowWatermark(
       presetUsed: fallbackPreset,
       presetLabel: PRESET_LABELS[fallbackPreset],
       params: getPresetParams(fallbackPreset, imgW, imgH),
-      lobeScores: bestRefinedEval.lobeScores,
+      lobeScores: winner.evalScore.lobeScores,
     };
+  }
+
+  const roundedR = Math.round(winner.radius * 100) / 100;
+  const edgeExpand = Number(
+    clamp(1.25 + (roundedR - 19.75) * 0.04, 1.3, 2.8).toFixed(1),
+  );
+  const pxLabel = Math.round(roundedR * 2);
+
+  let presetUsed: ResolvedPresetId;
+  let presetLabel: string;
+  if (winner.curveA <= 0.12) {
+    presetUsed = roundedR >= 36 ? 'gemini-96' : 'gemini-48';
+    presetLabel = `Gemini (${pxLabel}px)`;
+  } else if (Math.abs(roundedR - 19.75) <= 2.2) {
+    presetUsed = 'flow-1k';
+    presetLabel = `Flow Chuẩn (${pxLabel}px)`;
+  } else {
+    presetUsed = 'flow-scaled';
+    presetLabel = `Flow Tự động (${pxLabel}px)`;
   }
 
   return {
     detected: true,
     confidence,
-    presetUsed: bestCand.presetUsed,
-    presetLabel: bestCand.presetLabel,
+    presetUsed,
+    presetLabel,
     params: {
-      cx: Math.round(refinedCx * 10) / 10,
-      cy: Math.round(refinedCy * 10) / 10,
-      radius: Math.round(refinedR * 100) / 100,
-      alpha: Math.round(finalAlpha * 1000) / 1000,
-      feather: sharpFeather,
-      edgeExpand: bestCand.params.edgeExpand,
-      curveA: refinedCurveA,
-      curveB: refinedCurveB,
+      cx: Math.round(winner.cx * 10) / 10,
+      cy: Math.round(winner.cy * 10) / 10,
+      radius: roundedR,
+      alpha: Math.round(winner.alpha * 1000) / 1000,
+      feather: winner.feather,
+      edgeExpand,
+      curveA: winner.curveA,
+      curveB: winner.curveB,
     },
-    lobeScores: bestRefinedEval.lobeScores,
+    lobeScores: winner.evalScore.lobeScores,
   };
 }
 
