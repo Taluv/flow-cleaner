@@ -285,6 +285,7 @@ interface DirectoryPickerWindow extends Window {
 export function supportsDirectoryPicker(): boolean {
   return (
     typeof window !== 'undefined' &&
+    window.isSecureContext &&
     typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function'
   );
 }
