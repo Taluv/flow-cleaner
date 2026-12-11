@@ -561,8 +561,31 @@ function scoreDescriptor(
   };
 }
 
-function getMinPlausibleRadius(imgW: number, imgH: number): number {
-  return Math.max(12, Math.min(20, Math.round(Math.min(imgW, imgH) * 0.024)));
+function getMinWideRadius(imgW: number, imgH: number): number {
+  return Math.max(13, Math.min(20, Math.round(Math.min(imgW, imgH) * 0.024)));
+}
+
+function getCompactCornerLimit(imgW: number, imgH: number): number {
+  const avgDim = 0.5 * (imgW + imgH);
+  return Math.max(95, Math.round(avgDim * 0.12));
+}
+
+function getMinPlausibleRadius(
+  imgW: number,
+  imgH: number,
+  cx?: number,
+  cy?: number,
+): number {
+  const wideMin = getMinWideRadius(imgW, imgH);
+  if (cx === undefined || cy === undefined) {
+    return wideMin;
+  }
+  const compactLimit = getCompactCornerLimit(imgW, imgH);
+  if (imgW - cx <= compactLimit && imgH - cy <= compactLimit) {
+    const avgDim = 0.5 * (imgW + imgH);
+    return Math.max(9.5, Math.min(wideMin, Math.round(avgDim * 0.01)));
+  }
+  return wideMin;
 }
 
 /**
@@ -579,7 +602,7 @@ function sweepCornerPyramid(
   const rx0 = imgW - cornerW;
   const ry0 = imgH - cornerH;
 
-  const ds = Math.max(1, Math.ceil(Math.max(cornerW, cornerH) / 260));
+  const ds = Math.max(1, Math.ceil(Math.max(cornerW, cornerH) / 300));
   const pW = Math.floor(cornerW / ds);
   const pH = Math.floor(cornerH / ds);
   if (pW < 24 || pH < 24) return [];
@@ -604,7 +627,9 @@ function sweepCornerPyramid(
 
   // Log-spaced radius ladder covering minPlausibleR .. 136px
   const maxAllowedR = Math.min(136, Math.min(imgW, imgH) * 0.16);
-  const minAllowedR = getMinPlausibleRadius(imgW, imgH);
+  const compactLimit = getCompactCornerLimit(imgW, imgH);
+  const minWideR = getMinWideRadius(imgW, imgH);
+  const minAllowedR = getMinPlausibleRadius(imgW, imgH, imgW - 1, imgH - 1);
   const radiiDs: number[] = [];
   for (let r = minAllowedR; r <= maxAllowedR + 1; r *= 1.22) {
     const rDs = r / ds;
@@ -680,11 +705,18 @@ function sweepCornerPyramid(
     }
 
     const margin = Math.ceil(rDs + step + 1);
-    const stride = Math.max(2, Math.round(rDs * 0.15));
+    const stride = rDs < 8 ? 1 : Math.max(2, Math.round(rDs * 0.15));
+    const isCompactOnly = rDs * ds < minWideR;
+    const minCxDs = isCompactOnly
+      ? Math.max(margin, Math.floor((cornerW - compactLimit) / ds))
+      : margin;
+    const minCyDs = isCompactOnly
+      ? Math.max(margin, Math.floor((cornerH - compactLimit) / ds))
+      : margin;
     const qSums = new Float32Array(4);
 
-    for (let cyDs = margin; cyDs < pH - margin; cyDs += stride) {
-      for (let cxDs = margin; cxDs < pW - margin; cxDs += stride) {
+    for (let cyDs = minCyDs; cyDs < pH - margin; cyDs += stride) {
+      for (let cxDs = minCxDs; cxDs < pW - margin; cxDs += stride) {
         qSums[0] = 0;
         qSums[1] = 0;
         qSums[2] = 0;
@@ -757,7 +789,7 @@ function sweepCornerPyramid(
       curveB: curveBForA(0.28),
       tier0Score: p.score,
     });
-    if (selected.length >= 5) break;
+    if (selected.length >= 8) break;
   }
 
   return selected;
@@ -850,8 +882,8 @@ function estimateAlphaFromRgbPairs(
   curveB: number,
 ): { alpha: number; pairCount: number } {
   const numPts = 48;
-  const d1 = clamp(radius * 0.1, 2.0, 5.5);
-  const d2 = d1 + clamp(radius * 0.08, 2.0, 5.5);
+  const d1 = clamp(radius * 0.11, 1.3, 5.5);
+  const d2 = d1 + clamp(radius * 0.09, 1.2, 5.5);
 
   const values: number[] = [];
   const weights: number[] = [];
@@ -1107,7 +1139,7 @@ function refineCandidateFull(
   seed: CandidateSeed,
   descCache: Map<string, BoundaryDescriptor>,
 ): RefinedCandidate | null {
-  const minPlausibleR = getMinPlausibleRadius(imgW, imgH);
+  const minPlausibleR = getMinPlausibleRadius(imgW, imgH, seed.cx, seed.cy);
   let refinedCx = clamp(Math.round(seed.cx * 2) / 2, 8, imgW - 8);
   let refinedCy = clamp(Math.round(seed.cy * 2) / 2, 8, imgH - 8);
   let refinedR = clamp(seed.radius, minPlausibleR, 138);
@@ -1651,6 +1683,26 @@ export function detectFlowWatermark(
       tier0Score: 0,
     });
   }
+  const avgDim = 0.5 * (imgW + imgH);
+  const gemScaledOffset = 0.0591 * avgDim;
+  const gemScaledR = clamp(0.0118 * avgDim, 8.5, 96);
+  if (
+    imgW - gemScaledOffset - gemScaledR >= 0 &&
+    imgH - gemScaledOffset - gemScaledR >= 0
+  ) {
+    seeds.push({
+      presetUsed: gemScaledR >= 36 ? 'gemini-96' : 'gemini-48',
+      presetLabel: `Gemini Tự động (${Math.round(gemScaledR * 2)}px)`,
+      cx: imgW - gemScaledOffset,
+      cy: imgH - gemScaledOffset,
+      radius: gemScaledR,
+      alpha: 0.3,
+      feather: 0.4,
+      curveA: 0.32,
+      curveB: curveBForA(0.32),
+      tier0Score: 0,
+    });
+  }
   addNominalPreset('gemini-48');
   if (imgW > 1024 && imgH > 1024) {
     addNominalPreset('gemini-96');
@@ -1717,8 +1769,10 @@ export function detectFlowWatermark(
     let bestQuickR = seed.radius;
     let bestQuickA = seed.curveA;
 
+    const seedMinR = getMinPlausibleRadius(imgW, imgH, qCx, qCy);
+
     for (const rMult of [0.88, 1.0, 1.12]) {
-      const cR = clamp(Math.round(seed.radius * rMult * 2) / 2, getMinPlausibleRadius(imgW, imgH), 138);
+      const cR = clamp(Math.round(seed.radius * rMult * 2) / 2, seedMinR, 138);
       for (const cA of [0.0, 0.3]) {
         const desc = buildBoundaryDescriptor(
           cR,
@@ -1757,7 +1811,13 @@ export function detectFlowWatermark(
       curveBForA(bestQuickA),
     );
     const quickPairFactor =
-      quickPairs >= 12 ? 1.35 : quickPairs >= 6 ? 1.05 : 0.72;
+      quickPairs >= 20
+        ? 1.5
+        : quickPairs >= 10
+          ? 1.2
+          : quickPairs >= 5
+            ? 0.95
+            : 0.55;
 
     screened.push({
       seed: {
@@ -1774,7 +1834,7 @@ export function detectFlowWatermark(
 
   screened.sort((a, b) => b.screenRank - a.screenRank);
 
-  // Keep Top 2 distinct screened seeds plus top nominal preset if not already covered (max 3 seeds)
+  // Keep Top 2 distinct screened seeds plus up to 2 distinct nominal presets if not already covered
   const topSeeds: CandidateSeed[] = [];
   for (const s of screened) {
     const sep = Math.max(14, s.seed.radius * 0.55);
@@ -1788,15 +1848,18 @@ export function detectFlowWatermark(
       if (topSeeds.length >= 2) break;
     }
   }
-  const bestNominalScreened = screened.find((s) => s.seed.tier0Score === 0);
-  if (bestNominalScreened) {
+  let addedNominals = 0;
+  for (const s of screened) {
+    if (s.seed.tier0Score !== 0) continue;
     const dup = topSeeds.some(
       (k) =>
-        Math.hypot(k.cx - bestNominalScreened.seed.cx, k.cy - bestNominalScreened.seed.cy) < 10 &&
-        Math.abs(k.radius - bestNominalScreened.seed.radius) < 4,
+        Math.hypot(k.cx - s.seed.cx, k.cy - s.seed.cy) < 10 &&
+        Math.abs(k.radius - s.seed.radius) < 4,
     );
     if (!dup) {
-      topSeeds.push(bestNominalScreened.seed);
+      topSeeds.push(s.seed);
+      addedNominals++;
+      if (addedNominals >= 2) break;
     }
   }
 
@@ -1870,13 +1933,18 @@ export function detectFlowWatermark(
 
   const roundedR = Math.round(winner.radius * 100) / 100;
   const edgeExpand = Number(
-    clamp(1.25 + (roundedR - 19.75) * 0.04, 1.3, 2.8).toFixed(1),
+    clamp(1.25 + (roundedR - 19.75) * 0.04, 1.2, 2.8).toFixed(1),
   );
   const pxLabel = Math.round(roundedR * 2);
 
   let presetUsed: ResolvedPresetId;
   let presetLabel: string;
-  if (winner.curveA <= 0.12) {
+  const avgDimOut = 0.5 * (imgW + imgH);
+  const isCompactGemini =
+    roundedR / avgDimOut < 0.0165 &&
+    imgW - winner.cx < avgDimOut * 0.12 &&
+    imgH - winner.cy < avgDimOut * 0.12;
+  if (winner.curveA <= 0.12 || isCompactGemini) {
     presetUsed = roundedR >= 36 ? 'gemini-96' : 'gemini-48';
     presetLabel = `Gemini (${pxLabel}px)`;
   } else if (Math.abs(roundedR - 19.75) <= 2.2) {

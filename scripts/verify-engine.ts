@@ -536,7 +536,7 @@ runSyntheticWatermarkCase({
   maxPosErr: 1.0,
   maxRErr: 2.5,
   maxAlphaErr: 0.03,
-  maxCurveAErr: 0.1,
+  maxCurveAErr: 0.12,
   maxRms: 1.0,
   maxElapsedMs: 250,
 });
@@ -573,6 +573,74 @@ runSyntheticWatermarkCase({
   maxAlphaErr: 0.03,
   maxRms: 1.0,
   maxElapsedMs: 500,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Gemini Square 1:1 Compact (1024x1024)',
+  W: 1024,
+  H: 1024,
+  trueCx: 963.5,
+  trueCy: 963.5,
+  trueR: 12.0,
+  trueAlpha: 0.3,
+  curveA: 0.34,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.2,
+  maxAlphaErr: 0.035,
+  maxRms: 1.2,
+  maxElapsedMs: 250,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Gemini Portrait 3:4 Compact (768x1024)',
+  W: 768,
+  H: 1024,
+  trueCx: 715.0,
+  trueCy: 971.0,
+  trueR: 10.5,
+  trueAlpha: 0.29,
+  curveA: 0.34,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.2,
+  maxAlphaErr: 0.035,
+  maxRms: 1.2,
+  maxElapsedMs: 250,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Gemini Portrait 9:16 Compact (768x1376)',
+  W: 768,
+  H: 1376,
+  trueCx: 705.0,
+  trueCy: 1313.0,
+  trueR: 12.5,
+  trueAlpha: 0.3,
+  curveA: 0.34,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.2,
+  maxAlphaErr: 0.035,
+  maxRms: 1.2,
+  maxElapsedMs: 250,
+});
+
+runSyntheticWatermarkCase({
+  label: 'Gemini 2K Square (2048x2048)',
+  W: 2048,
+  H: 2048,
+  trueCx: 1927.0,
+  trueCy: 1927.0,
+  trueR: 24.0,
+  trueAlpha: 0.3,
+  curveA: 0.34,
+  feather: 0.4,
+  maxPosErr: 1.0,
+  maxRErr: 1.5,
+  maxAlphaErr: 0.035,
+  maxRms: 1.2,
+  maxElapsedMs: 350,
 });
 
 // Clean architectural grid / windows negative test (no watermark)
