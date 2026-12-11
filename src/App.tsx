@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
+import { DonateModal } from './components/DonateModal';
 import { DropZone } from './components/DropZone';
 import { Header } from './components/Header';
 import { PreviewCanvas, type PreviewMode } from './components/PreviewCanvas';
@@ -99,6 +100,7 @@ export default function App() {
   const [isProcessingAdd, setIsProcessingAdd] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [showDonate, setShowDonate] = useState(false);
 
   const [exportOptions, setExportOptions] = useState<ExportOptions>({
     removeLogo: true,
@@ -484,6 +486,7 @@ export default function App() {
         onAddFilesClick={() => fileInputRef.current?.click()}
         onDownloadZip={handleDownloadZip}
         onSaveToFolder={handleSaveToFolder}
+        onOpenDonate={() => setShowDonate(true)}
       />
 
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
@@ -559,6 +562,8 @@ export default function App() {
           {toast}
         </div>
       )}
+
+      <DonateModal isOpen={showDonate} onClose={() => setShowDonate(false)} />
     </div>
   );
 }

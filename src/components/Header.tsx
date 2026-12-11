@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Archive,
+  Coffee,
   FolderOutput,
   Plus,
   ShieldCheck,
@@ -14,6 +15,7 @@ interface HeaderProps {
   onAddFilesClick: () => void;
   onDownloadZip: () => void;
   onSaveToFolder: () => void;
+  onOpenDonate: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -23,6 +25,7 @@ export const Header: React.FC<HeaderProps> = ({
   onAddFilesClick,
   onDownloadZip,
   onSaveToFolder,
+  onOpenDonate,
 }) => {
   return (
     <header className="h-14 shrink-0 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur px-4 flex items-center justify-between gap-3">
@@ -84,6 +87,16 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenDonate}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-200 transition-colors cursor-pointer"
+          title="Ủng hộ tác giả ly cà phê"
+        >
+          <Coffee className="w-3.5 h-3.5 text-amber-400" />
+          <span className="hidden sm:inline">Mời cà phê</span>
+        </button>
       </div>
     </header>
   );
